@@ -44,8 +44,64 @@ i{color:#c9ff36}small{font:bold 10px Arial;letter-spacing:2px}#intro small{displ
 <div id="modal" hidden dir="rtl"><h2 id="title"></h2><div id="result"></div><button id="resume" class="go">متابعة</button><button id="retry">إعادة السباق</button><button id="back">المرآب</button><div id="tips">التسارع تلقائي · الأسهم للتوجيه والفرامل<br>المسافة للنيترو · P للتوقف · C للكاميرا</div></div>
 <script>
 'use strict';
-const $=id=>document.getElementById(id), cv=$('scene'), gl=cv.getContext('webgl',{alpha:false,antialias:true});
-if(!gl){$('intro').textContent='فعّل WebGL لتشغيل اللعبة';$('garage').hidden=true;throw Error('WebGL unavailable')}
+const $=id=>document.getElementById(id), cv=$('scene'), gl=cv.getContext('webgl',{alpha:false,antialias:true})||software(cv);
+// Software depth buffer for browsers without a WebGL device.
+function software(canvas){
+ const ctx=canvas.getContext('2d',{alpha:false}),u={},api={},byte=x=>Math.min(255,Math.max(0,x*255))|0;
+ let buf,w,h,img,depth,rgba,eye,R,U,F,lx,ly;
+ function startFrame(){
+  w=canvas.width;h=canvas.height;
+  if(!img||img.width!==w||img.height!==h){img=ctx.createImageData(w,h);rgba=new Uint32Array(img.data.buffer);depth=new Float32Array(w*h)}
+  depth.fill(0);eye=u.eye;R=u.right;U=u.up;F=u.forward;lx=u.lens[0]*w*.5;ly=u.lens[1]*h*.5;
+  for(let y=0;y<h;y++){
+   let k=clamp((h*.5-y)/ly+F[1],0,.6),f=clamp(k*2.6,0,1);
+   let r=1-f*.86,g=.52-.37*f,b=.37+.21*f;
+   if(k===0){r=.51;g=.32;b=.47}
+   rgba.fill(0xff000000|byte(b)<<16|byte(g)<<8|byte(r),y*w,(y+1)*w)
+  }
+ }
+ function renderBuffer(){
+  let a=buf.data;if(a[9]<0)return;
+  let A=u.axisX,B=u.axisY,C=u.axisZ,tx=u.pos[0]-eye[0],ty=u.pos[1]-eye[1],tz=u.pos[2]-eye[2];
+  function project(i){
+   let x=tx+A[0]*a[i]+B[0]*a[i+1]+C[0]*a[i+2],y=ty+A[1]*a[i]+B[1]*a[i+1]+C[1]*a[i+2],z=tz+A[2]*a[i]+B[2]*a[i+1]+C[2]*a[i+2];
+   let d=F[0]*x+F[1]*y+F[2]*z;
+   if(d>290||d<.12)return null;
+   let p=w*.5+lx*(R[0]*x+R[1]*y+R[2]*z)/d,q=h*.5-ly*(U[0]*x+U[1]*y+U[2]*z)/d;
+   return [p,q,1/d]
+  }
+  for(let i=0;i<a.length;i+=30){
+   let m=a[i+9];if(m===7)continue;
+   let v0=project(i);if(!v0)continue;
+   let v1=project(i+10),v2=project(i+20);if(!v1||!v2)continue;
+   let [x,y,z]=v0,[p,q,t]=v1,[l,j,k]=v2;
+   let x0=max(0,Math.ceil(min(x,p,l))),x1=min(w-1,floor(max(x,p,l))),y0=max(0,Math.ceil(min(y,q,j))),y1=min(h-1,floor(max(y,q,j)));
+   if(x0>x1||y0>y1)continue;
+   let den=(p-x)*(j-y)-(q-y)*(l-x);if(abs(den)<.21)continue;
+   let dx=(j-y)/den,dy=(x-l)/den,ex=(y-q)/den,ey=(p-x)/den;
+   let light=m===2?1:.58+.31*abs(a[i+4])+.18*abs(a[i+5]),f=clamp(.003/(z+t+k)*1.9,0,.68);
+   let r=a[i+6]*light,g=a[i+7]*light,b=a[i+8]*light;
+   if(m===1){r+=.13;g+=.085;b+=.12}
+   if(m===3){r=.16;g=.13;b=.21}
+   if(m===5){r=.14;g=.12;b=.23}
+   if(m===6){r=.19;g=.29;b=.5}
+   let col=0xff000000|byte(mix(b,.57,f))<<16|byte(mix(g,.45,f))<<8|byte(mix(r,.84,f));
+   for(let row=y0;row<=y1;row++){
+    let d=dx*(x0-x)+dy*(row-y),e=ex*(x0-x)+ey*(row-y),id=row*w+x0;
+    for(let px=x0;px<=x1;px++,id++,d+=dx,e+=ex){
+     if(d<-.00001||e<-.00001||d+e>1.00001)continue;
+     let iz=z+d*(t-z)+e*(k-z);
+     if(iz<=depth[id])continue;
+     depth[id]=iz;
+     rgba[id]=m===4&&row%7<2&&px%5<3&&((row*37+(px/5|0)*19)%9)<4?0xff8aa9fe:col
+    }
+   }
+  }
+ }
+ let noop=()=>{};
+ Object.assign(api,{software:true,createBuffer:()=>({}),bindBuffer:(t,b)=>buf=b,bufferData:(t,a)=>buf.data=a,getUniformLocation:(p,k)=>k,uniform3fv:(k,a)=>u[k]=a,uniform2f:(k,a,b)=>u[k]=[a,b],clear:startFrame,drawArrays:renderBuffer,present:()=>ctx.putImageData(img,0,0)});
+ return new Proxy(api,{get:(o,k)=>o[k]||noop})
+}
 const {sin,cos,abs,min,max,PI,hypot,atan2,floor,exp}=Math,TAU=PI*2,
 clamp=(x,l,h)=>max(l,min(h,x)),mix=(a,b,t)=>a+(b-a)*t,rand=n=>abs(sin(7.13*n+3)*41731)%1,
 add=(a,b)=>a.map((v,i)=>v+b[i]),sub=(a,b)=>a.map((v,i)=>v-b[i]),mul=(a,b)=>a.map(v=>v*b),
@@ -109,12 +165,12 @@ void main(){
  col=mix(col,vec3(.85,.455,.53),haze*haze);
  gl_FragColor=vec4(col,1.);
 }`;
-let prog=gl.createProgram();
+let prog=gl.createProgram();if(gl.software!==true){
 for(let [src,type] of [[vs,gl.VERTEX_SHADER],[fs,gl.FRAGMENT_SHADER]]){
  let sh=gl.createShader(type);gl.shaderSource(sh,src);gl.compileShader(sh);
  if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));gl.attachShader(prog,sh)
 }
-gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));gl.useProgram(prog);
+gl.linkProgram(prog);if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(prog));gl.useProgram(prog);}
 let loc={};for(let k of 'eye right up forward pos axisX axisY axisZ lens axisTint'.split(' '))loc[k]=gl.getUniformLocation(prog,k);
 const attrs=['p','n','c','mat'].map(k=>gl.getAttribLocation(prog,k));attrs.forEach(i=>gl.enableVertexAttribArray(i));
 let verts=[],cache={};
@@ -247,7 +303,7 @@ function chunk(k){
  for(let i=k*80;i<(k+1)*80;i+=4){
  let A=(x,y=0)=>point(i,x,y),B=(x,y=0)=>point(i+4,x,y);
  function ribbon(l,r,h,t,m=0){quad(A(l,h),B(l,h),B(r,h),A(r,h),t,m)}
- ribbon(-10,10,0,0x11111f,3);ribbon(-190,190,-5,0x242341,6);
+ if(gl.software===true){for(let a=-10;a<10;a+=2)for(let z=i;z<i+4;z++)quad(point(z,a),point(z+1,a),point(z+1,a+2),point(z,a+2),0x11111f,3)}else ribbon(-10,10,0,0x11111f,3);ribbon(-190,190,-5,0x242341,6);
  if(i%12==0)for(let j of [-5,0,5])ribbon(j-.07,j+.07,.026,0xddd8db);
  let tunnel=i%1600>=1060&&i%1600<1300;
  if(tunnel){ribbon(-11,11,7,0x19152c);if(i%16===0)block(path(i),height(i)+6.87,i,21,.13,.58,ice,2)}
@@ -421,6 +477,7 @@ function vehicle(z,lane,b,c,player=false){
 function render(){
  let home=mode=='home',ratio=innerWidth/innerHeight,portrait=ratio<.86;
  let scale=min(devicePixelRatio,1.65,1650/max(innerWidth,innerHeight))*quality;
+ if(gl.software===true)scale=min(scale,640/max(innerWidth,innerHeight));
  let w=floor(innerWidth*scale),h=floor(innerHeight*scale);
  if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;gl.viewport(0,0,w,h)}
  let [R,U,F]=basis(s),origin=point(s,x),eye,aim,focal;
@@ -442,7 +499,7 @@ function render(){
  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.disable(gl.DEPTH_TEST);draw(skyMesh);gl.enable(gl.DEPTH_TEST);
  glow=[];let k=floor(s/80);
  for(let n of chunks.keys())if(n<k-1||n>k+5){gl.deleteBuffer(chunks.get(n).obj.buffer);chunks.delete(n)}
- for(let i=k-1;i<=k+5;i++){
+ for(let i=k-1;i<=k+(gl.software===true?3:5);i++){
  if(!chunks.has(i))chunks.set(i,chunk(i));let part=chunks.get(i);draw(part.obj);
  for(let p of part.lights)if(abs(p[2]-s)<112)glow.push([p,2.4,[.89,.58,.27]])
  }
@@ -457,6 +514,7 @@ function render(){
  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);gl.depthMask(false);
  for(let [p,r,c] of glow){gl.uniform3fv(loc.axisTint,c);draw(halo,sub(p,mul(forward,.125)),[mul(right,r),mul(up,r),forward]);}
  gl.depthMask(true);gl.disable(gl.BLEND);
+ if(gl.software===true)gl.present();
  if(!home){
  $('rank').textContent=rank+' / 6';$('timer').textContent=max(0,time).toFixed(2);$('progress').style.width=min(100,s/48)+'%';
  $('zone').textContent=sectors[s%1600<510?0:s%1600<1060?1:s%1600<1300?2:3]+' · '+max(0,(END-s)/1000).toFixed(2)+' KM';
